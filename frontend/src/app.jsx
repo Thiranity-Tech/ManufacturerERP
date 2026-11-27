@@ -28,83 +28,108 @@ import {
 import { getWorkspace, supabase } from "./supabase";
 import "./app.css";
 
-const allRoles = ["superadmin", "admin", "manager", "employee"];
-const operationsRoles = ["superadmin", "admin", "manager"];
+const departments = ["HR", "Manufacturing", "Marketing"];
 const navigation = [
-  {
-    id: "dashboard",
-    label: "Dashboard",
-    icon: LayoutDashboard,
-    roles: allRoles,
-  },
-  {
-    id: "purchase-orders",
-    label: "Purchase orders",
-    icon: ClipboardList,
-    roles: ["superadmin", "admin", "manager"],
-  },
-  {
-    id: "jobs",
-    label: "Jobs & BOM",
-    icon: FileBarChart,
-    roles: operationsRoles,
-  },
-  {
-    id: "inventory",
-    label: "Inventory",
-    icon: Warehouse,
-    roles: operationsRoles,
-  },
-  {
-    id: "procurement",
-    label: "Material procurement",
-    icon: ShoppingCart,
-    roles: allRoles,
-  },
-  { id: "process", label: "Process", icon: Workflow, roles: allRoles },
-  {
-    id: "dispatch",
-    label: "Dispatch",
-    icon: PackageCheck,
-    roles: operationsRoles,
-  },
-  {
-    id: "sales",
-    label: "Sales & customers",
-    icon: BriefcaseBusiness,
-    roles: ["superadmin", "admin", "manager"],
-  },
-  {
-    id: "expenses",
-    label: "Expenses",
-    icon: ReceiptIndianRupee,
-    roles: ["superadmin", "admin", "manager"],
-  },
-  {
-    id: "financial",
-    label: "Financial data",
-    icon: CircleDollarSign,
-    roles: ["superadmin", "admin"],
-  },
-  {
-    id: "people",
-    label: "People",
-    icon: UserRoundCheck,
-    roles: ["superadmin", "admin"],
-  },
-  {
-    id: "attendance",
-    label: "Attendance",
-    icon: CalendarCheck,
-    roles: allRoles,
-  },
-  {
-    id: "process-builder",
-    label: "Process builder",
-    icon: Wrench,
-    roles: ["superadmin"],
-  },
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "purchase-orders", label: "Purchase orders", icon: ClipboardList },
+  { id: "jobs", label: "Job card", icon: FileBarChart },
+  { id: "inventory", label: "Inventory", icon: Warehouse },
+  { id: "procurement", label: "Material procurement", icon: ShoppingCart },
+  { id: "process", label: "Process", icon: Workflow },
+  { id: "dispatch", label: "Dispatch", icon: PackageCheck },
+  { id: "sales", label: "Sales & customers", icon: BriefcaseBusiness },
+  { id: "expenses", label: "Expenses", icon: ReceiptIndianRupee },
+  { id: "financial", label: "Financial data", icon: CircleDollarSign },
+  { id: "people", label: "People", icon: UserRoundCheck },
+  { id: "attendance", label: "Attendance", icon: CalendarCheck },
+  { id: "process-builder", label: "Process builder", icon: Wrench },
 ];
+
+const SEMANTIC_SYNONYMS = {
+  sheet: ["sheets", "plate", "panel", "board"],
+  sheets: ["sheet", "plate", "panel", "board"],
+  steel: ["iron", "metal", "ms", "ss", "rod", "bar"],
+  iron: ["steel", "metal", "ms"],
+  metal: ["steel", "iron", "aluminum", "aluminium", "copper"],
+  wood: ["ply", "plywood", "timber", "mdf"],
+  cut: ["cutting", "shear", "laser", "cnc"],
+  cutting: ["cut", "shear", "laser", "cnc"],
+  weld: ["welding", "fabrication", "join"],
+  welding: ["weld", "fabrication"],
+  paint: ["painting", "coating", "powder", "finish"],
+  pack: ["packing", "packaging"],
+  wip: ["work in progress", "semi", "intermediate"],
+  raw: ["material", "stock", "inventory"],
+  kg: ["kilogram", "kilo"],
+  m: ["meter", "metre"],
+  l: ["litre", "liter"],
+};
+
+function expandSemanticTerms(query) {
+  const words = String(query || "")
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return words.map((word) => {
+    const related = SEMANTIC_SYNONYMS[word] || [];
+    return [word, ...related];
+  });
+}
+
+function scoreSemanticItem(item, termGroups) {
+  if (!termGroups.length) return 1;
+  const label = String(item.label || "").toLowerCase();
+  const haystack = [item.label, item.sublabel, item.keywords]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  let score = 0;
+  for (const group of termGroups) {
+    const exactWord = group[0];
+    if (label === exactWord) {
+      score += 100;
+      continue;
+    }
+    if (label.startsWith(exactWord)) {
+      score += 45;
+      continue;
+    }
+    const matched = group.some((variant) => haystack.includes(variant));
+    if (!matched) return 0;
+    score += haystack.includes(exactWord) ? 25 : 14;
+  }
+  return score;
+}
+
+function canAccessModule(id, { role, department }) {
+  if (role === "superadmin") return true;
+  if (id === "dashboard") return true;
+  const isMgrOrAdmin = ["manager", "admin"].includes(role);
+  if (id === "purchase-orders") {
+    return (
+      (department === "Manufacturing" && isMgrOrAdmin) ||
+      (department === "Marketing" && isMgrOrAdmin)
+    );
+  }
+  if (id === "jobs") return department === "Manufacturing" && isMgrOrAdmin;
+  if (id === "inventory") return department === "Manufacturing" && isMgrOrAdmin;
+  if (id === "procurement") return department === "Manufacturing";
+  if (id === "process") return department === "Manufacturing";
+  if (id === "dispatch") return department === "Manufacturing" && isMgrOrAdmin;
+  if (id === "sales") {
+    return (
+      department === "Marketing" ||
+      department === "HR" ||
+      (department === "Manufacturing" && role === "manager")
+    );
+  }
+  if (["expenses", "financial", "people", "attendance"].includes(id)) {
+    return department === "HR";
+  }
+  if (id === "process-builder") return false;
+  return false;
+}
 
 const money = new Intl.NumberFormat("en-IN", {
   style: "currency",
@@ -173,7 +198,7 @@ function AccessScreen({ onReady }) {
         if (!form.company || !form.name)
           throw new Error("Enter your company and name.");
         const { error: authError } = await supabase.auth.signUp({
-          email: form.email,
+          email: form.email.trim().toLowerCase(),
           password: form.password,
           options: {
             data: { company_name: form.company, full_name: form.name },
@@ -183,7 +208,7 @@ function AccessScreen({ onReady }) {
         await getWorkspace();
       } else {
         const { error: authError } = await supabase.auth.signInWithPassword({
-          email: form.email,
+          email: form.email.trim().toLowerCase(),
           password: form.password,
         });
         if (authError) throw authError;
@@ -293,6 +318,9 @@ function Field({ label, type = "text", ...props }) {
         <select required {...props}>
           <option value="">Select unit</option>
           {[
+            "Sheets",
+            "Nos",
+            "Pieces",
             "Centimeter",
             "Meter",
             "Kilogram",
@@ -314,14 +342,7 @@ function Field({ label, type = "text", ...props }) {
         <span>{label}</span>
         <select required {...props}>
           <option value="">Select department</option>
-          {[
-            "Manufacturing",
-            "Marketing",
-            "HR",
-            "Purchase",
-            "Accounts",
-            "Administration",
-          ].map((department) => (
+          {departments.map((department) => (
             <option key={department}>{department}</option>
           ))}
         </select>
@@ -332,6 +353,109 @@ function Field({ label, type = "text", ...props }) {
       <span>{label}</span>
       <input required type={type} {...(type === "number" ? { step: "any" } : {})} {...props} />
     </label>
+  );
+}
+function SemanticSearchSelect({
+  label,
+  placeholder = "Search...",
+  items,
+  selectedId = "",
+  textValue = "",
+  allowCustom = false,
+  onSelect,
+  onTextChange,
+  emptyText = "No matching items found.",
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState(textValue);
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    if (allowCustom) {
+      setQuery(textValue);
+    } else if (selectedId) {
+      const found = items.find((item) => item.id === selectedId);
+      setQuery(found ? found.label : "");
+    } else {
+      setQuery("");
+    }
+  }, [selectedId, textValue, allowCustom, items]);
+
+  useEffect(() => {
+    const close = (event) => {
+      if (containerRef.current && !containerRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, []);
+
+  const ranked = useMemo(() => {
+    const termGroups = expandSemanticTerms(query);
+    return items
+      .map((item) => ({ item, score: scoreSemanticItem(item, termGroups) }))
+      .filter(({ score }) => score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 20)
+      .map(({ item }) => item);
+  }, [items, query]);
+
+  const exactMatch = items.some(
+    (item) => item.label.trim().toLowerCase() === query.trim().toLowerCase(),
+  );
+
+  return (
+    <div className="field semantic-select" ref={containerRef}>
+      <span>{label}</span>
+      <input
+        value={query}
+        placeholder={placeholder}
+        onFocus={() => setOpen(true)}
+        onChange={(event) => {
+          const next = event.target.value;
+          setQuery(next);
+          setOpen(true);
+          if (allowCustom && onTextChange) onTextChange(next);
+          if (!allowCustom && !next.trim()) onSelect(null);
+        }}
+      />
+      {open && (
+        <div className="semantic-dropdown">
+          {ranked.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`semantic-option ${selectedId === item.id ? "selected" : ""}`}
+              onClick={() => {
+                setQuery(item.label);
+                setOpen(false);
+                onSelect(item);
+              }}
+            >
+              <strong>{item.label}</strong>
+              {item.sublabel && <small>{item.sublabel}</small>}
+            </button>
+          ))}
+          {allowCustom && query.trim() && !exactMatch && (
+            <button
+              type="button"
+              className="semantic-option semantic-custom"
+              onClick={() => {
+                setOpen(false);
+                onSelect({ id: null, label: query.trim(), isNew: true });
+              }}
+            >
+              <strong>Add new item: “{query.trim()}”</strong>
+              <small>Will be added as a new item to inventory on receipt</small>
+            </button>
+          )}
+          {!ranked.length && !(allowCustom && query.trim()) && (
+            <div className="semantic-empty">{emptyText}</div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 function PasswordField({ value, onChange, placeholder, error = "", required = true, label = "Password" }) {
@@ -562,10 +686,12 @@ function Workspace({ session, onSignOut }) {
     () => ({
       stock: products.reduce((n, row) => n + Number(row.stock), 0),
       materials: materials.reduce((n, row) => n + Number(row.stock), 0),
-      sales: sales.reduce((n, row) => n + Number(row.grand_total), 0),
+      sales:
+        sales.reduce((n, row) => n + Number(row.grand_total), 0) +
+        dispatches.reduce((n, row) => n + Number(row.cost || 0), 0),
       expenses: expenses.reduce((n, row) => n + Number(row.amount), 0),
     }),
-    [products, materials, sales, expenses],
+    [products, materials, sales, dispatches, expenses],
   );
 
   if (subscriptionBlocked)
@@ -613,28 +739,14 @@ function Workspace({ session, onSignOut }) {
     savingRef.current = false;
     return data;
   }
-  const role = workspace?.role || "employee";
   const currentEmployee = employees.find(
     (employee) =>
       employee.email?.toLowerCase() === session.user.email?.toLowerCase(),
   );
-  const manufacturingEmployee =
-    role === "employee" && currentEmployee?.department === "Manufacturing";
-  const designEmployee =
-    role === "employee" && currentEmployee?.department === "Design";
+  const role = workspace?.role || currentEmployee?.role || "employee";
+  const department = workspace?.department || currentEmployee?.department || null;
   const visibleNavigation = [
-    ...navigation.filter(
-      (item) =>
-        (item.roles.includes(role) ||
-          (designEmployee && item.id === "jobs")) &&
-        (role !== "employee" ||
-          item.id === "dashboard" ||
-          item.id === "attendance" ||
-          (designEmployee && item.id === "jobs") ||
-          (currentEmployee?.assigned_process_id && item.id === "process") ||
-          (manufacturingEmployee &&
-            item.id === "procurement")),
-    ),
+    ...navigation.filter((item) => canAccessModule(item.id, { role, department })),
     ...(platformAdmin
       ? [
           {
@@ -646,10 +758,18 @@ function Workspace({ session, onSignOut }) {
         ]
       : []),
   ];
-  const title =
+  const currentActive =
     active === "platform-admin"
+      ? platformAdmin
+        ? "platform-admin"
+        : "dashboard"
+      : canAccessModule(active, { role, department })
+        ? active
+        : "dashboard";
+  const title =
+    currentActive === "platform-admin"
       ? "Platform administrator"
-      : navigation.find((item) => item.id === active)?.label || "Dashboard";
+      : navigation.find((item) => item.id === currentActive)?.label || "Dashboard";
 
   const run = async (action) => {
     if (savingRef.current) return false;
@@ -687,13 +807,13 @@ function Workspace({ session, onSignOut }) {
           </button>
         </div>
         <p className="workspace-label">
-          {workspace?.name || "Loading workspace"} · {role}
+          {workspace?.name || "Loading workspace"} · {department ? `${department} ` : ""}{role}
         </p>
         <nav>
           {visibleNavigation.map(({ id, label, icon: Icon, platform }) => (
             <button
               key={id}
-              className={`${active === id ? "nav-active" : ""} ${platform ? "nav-platform" : ""}`}
+              className={`${currentActive === id ? "nav-active" : ""} ${platform ? "nav-platform" : ""}`}
               onClick={() => {
                 setActive(id);
                 setNavigationOpen(false);
@@ -731,8 +851,9 @@ function Workspace({ session, onSignOut }) {
         </header>
         {error && <p className="app-error">{error}</p>}
         <Module
-          active={active}
+          active={currentActive}
           role={role}
+          department={department}
           platformAdmin={platformAdmin}
           stats={stats}
           products={products}
@@ -763,6 +884,7 @@ function Workspace({ session, onSignOut }) {
 function Module({
   active,
   role,
+  department,
   platformAdmin,
   stats,
   products,
@@ -824,21 +946,44 @@ function Module({
       <PurchaseOrders
         rows={purchaseOrders}
         purchaseRequests={bomPurchaseRequests}
+        materials={materials}
         role={role}
-        onSave={(values, editingId, bomRequestId) =>
+        department={department}
+        onCreateRequest={(values) =>
           run(async () => {
-            const { data: createdOrderId, error } = await supabase.rpc(
-              editingId ? "update_purchase_order" : "create_purchase_order",
-              editingId ? { order_id: editingId, ...values } : values,
+            const { error } = await supabase.rpc("create_purchase_request", {
+              material: values.material,
+              material_quantity: Number(values.material_quantity),
+              material_unit: values.material_unit,
+              request_notes: values.notes || null,
+            });
+            if (error) throw error;
+          })
+        }
+        onAcceptRequest={(requestId, values) =>
+          run(async () => {
+            const { error } = await supabase.rpc(
+              "accept_purchase_request_create_po",
+              {
+                request_id: requestId,
+                supplier: values.supplier,
+                material_quantity: Number(values.material_quantity),
+                material_unit: values.material_unit,
+                material_unit_cost: Number(values.material_unit_cost),
+              },
             );
             if (error) throw error;
-            if (bomRequestId) {
-              const { error: requestError } = await supabase
-                .from("bom_purchase_requests")
-                .update({ status: "ordered", purchase_order_id: createdOrderId })
-                .eq("id", bomRequestId);
-              if (requestError) throw requestError;
-            }
+          })
+        }
+        onSave={(values, editingId) =>
+          run(async () => {
+            const { error } = await supabase.rpc(
+              editingId ? "update_purchase_order" : "create_purchase_order",
+              editingId
+                ? { order_id: editingId, ...values, po_number: "" }
+                : { ...values, po_number: "" },
+            );
+            if (error) throw error;
           })
         }
         onDelete={(orderId) =>
@@ -866,10 +1011,9 @@ function Module({
         jobs={jobs}
         bomItems={bomItems}
         materials={materials}
-        addRecord={addRecord}
         run={run}
         role={role}
-        currentEmployee={currentEmployee}
+        department={department}
         workspaceId={workspaceId}
       />
     );
@@ -879,7 +1023,7 @@ function Module({
         <RecordModule
           title="Raw materials"
           sectionTitle="Raw materials"
-          description="Updated only when a Purchase Order is saved. View available material quantities here."
+          description="Updated only when a Purchase Order is received by Manufacturing Manager or Admin."
           rows={materials}
           empty="No raw materials received from purchase orders yet."
           fields={[]}
@@ -891,12 +1035,12 @@ function Module({
         <RecordModule
           title="Finished goods"
           sectionTitle="Finished goods"
-          description="Created only through Manufacturing Process completion."
+          description="Created through Manufacturing Process completion or Job Card completion."
           rows={products}
           empty="No finished goods recorded."
           fields={[]}
           onAdd={() => null}
-          columns={["name", "sku", "stock", "price"]}
+          columns={["name", "stock"]}
           readOnly
         />
       </>
@@ -905,15 +1049,26 @@ function Module({
     return (
       <MaterialProcurement
         role={role}
+        department={department}
         materials={materials}
+        workInProgress={workInProgress}
         requests={materialRequests}
-        onAdd={(data) => addRecord("material_requests", data)}
+        onProcure={(values) =>
+          run(async () => {
+            const { error } = await supabase.rpc("procure_material_or_wip", {
+              target_type: values.target_type,
+              target_id: values.target_id,
+              req_quantity: Number(values.quantity),
+              assignment_id: values.assignment_id || null,
+            });
+            if (error) throw error;
+          })
+        }
         onApprove={(id) =>
           run(async () => {
-            const { error } = await supabase
-              .from("material_requests")
-              .update({ status: "approved" })
-              .eq("id", id);
+            const { error } = await supabase.rpc("approve_material_request", {
+              request_id: id,
+            });
             if (error) throw error;
           })
         }
@@ -945,6 +1100,7 @@ function Module({
         employees={employees}
         assignments={processAssignments}
         role={role}
+        department={department}
         assignedProcess={
           currentEmployee?.assigned_process_id
             ? processDefinitions.find(
@@ -953,10 +1109,20 @@ function Module({
             : null
         }
         employee={currentEmployee}
-        onCompleteAssignment={(assignmentId) =>
+        onStartAssignment={(assignmentId) =>
+          run(async () => {
+            const { error } = await supabase.rpc("start_my_assigned_process", {
+              work_assignment_id: assignmentId,
+            });
+            if (error) throw error;
+          })
+        }
+        onCompleteAssignment={(assignmentId, outputQuantity, customName) =>
           run(async () => {
             const { error } = await supabase.rpc("complete_my_assigned_process", {
               work_assignment_id: assignmentId,
+              output_quantity: Number(outputQuantity),
+              custom_name: customName || null,
             });
             if (error) throw error;
           })
@@ -984,6 +1150,7 @@ function Module({
               customer: data.customer_name,
               dispatch_ref: data.dispatch_number,
               dispatch_quantity: Number(data.quantity),
+              dispatch_cost: Number(data.cost || 0),
             });
             if (error) throw error;
           })
@@ -1010,7 +1177,8 @@ function Module({
     return (
       <PeopleModule
         rows={employees}
-        processes={processDefinitions}
+        role={role}
+        department={department}
         onCreateLogin={(data) =>
           run(async () => {
             const { data: result, error } = await supabase.functions.invoke(
@@ -1033,11 +1201,15 @@ function Module({
   if (active === "attendance")
     return (
       <AttendanceModule
-        employee={currentEmployee}
+        employees={employees}
+        role={role}
+        department={department}
         rows={attendance}
-        onMark={(status) =>
+        onMark={({ employeeId, date, status }) =>
           run(async () => {
-            const { error } = await supabase.rpc("mark_my_attendance", {
+            const { error } = await supabase.rpc("mark_employee_attendance", {
+              target_employee_id: employeeId,
+              target_date: date,
               attendance_status: status,
             });
             if (error) throw error;
@@ -1050,8 +1222,9 @@ function Module({
     return (
       <ProcessBuilder
         products={products}
+        employees={employees}
         onAddProduct={(data) => addRecord("products", data)}
-        onSavePlan={(productId, steps, materialMode) =>
+        onSavePlan={(productId, steps, materialMode, managerId) =>
           run(async () => {
             const { error } = await supabase.rpc(
               "replace_product_process_plan",
@@ -1059,6 +1232,7 @@ function Module({
                 target_product_id: productId,
                 process_names: steps.map((step) => step.name.trim()),
                 fetch_mode: materialMode,
+                target_manager_id: managerId || null,
               },
             );
             if (error) throw error;
@@ -1367,10 +1541,9 @@ function JobsModule({
   jobs,
   bomItems,
   materials,
-  addRecord,
   run,
   role,
-  currentEmployee,
+  department,
   workspaceId,
 }) {
   const [open, setOpen] = useState(false);
@@ -1382,11 +1555,14 @@ function JobsModule({
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const canManageJobs =
-    ["superadmin", "admin", "manager"].includes(role) ||
-    currentEmployee?.department === "Design";
+    role === "superadmin" ||
+    (department === "Manufacturing" && ["admin", "manager"].includes(role));
+  const sheetsMaterial = materials.find(
+    (item) => item.name?.trim().toLowerCase() === "sheets",
+  );
+  const availableSheets = Number(sheetsMaterial?.stock || 0);
   const [job, setJob] = useState({
     job_name: "",
-    project_name: "",
     customer_name: "",
     design_requirements: "",
     height: "",
@@ -1403,7 +1579,6 @@ function JobsModule({
     setEditing(null);
     setJob({
       job_name: "",
-      project_name: "",
       customer_name: "",
       design_requirements: "",
       height: "",
@@ -1450,26 +1625,37 @@ function JobsModule({
         supabase.storage.from("job-designs").getPublicUrl(path).data.publicUrl,
       );
     }
-    const values = {
-      ...job,
-      // Keep the first URL for existing workspaces and save the complete list
-      // for the new multi-image design gallery.
-      design_image_url: [...existingImageUrls, ...designImageUrls][0] || null,
-      design_image_urls: [...existingImageUrls, ...designImageUrls],
-      height: Number(job.height || 0),
-      breadth: Number(job.breadth || 0),
-      length: Number(job.length || 0),
-      sheet_count: Number(job.sheet_count || 0),
-    };
+    const allImages = [...existingImageUrls, ...designImageUrls];
     const saved = editing
       ? await run(async () => {
-          const { error } = await supabase
-            .from("jobs")
-            .update(values)
-            .eq("id", editing.id);
+          const { error } = await supabase.rpc("update_job_card", {
+            p_job_id: editing.id,
+            p_job_name: job.job_name,
+            p_customer_name: job.customer_name || null,
+            p_design_requirements: job.design_requirements || null,
+            p_design_image_url: allImages[0] || null,
+            p_design_image_urls: allImages,
+            p_height: Number(job.height || 0),
+            p_breadth: Number(job.breadth || 0),
+            p_length: Number(job.length || 0),
+            p_sheet_count: Number(job.sheet_count || 0),
+          });
           if (error) throw error;
         })
-      : await addRecord("jobs", values);
+      : await run(async () => {
+          const { error } = await supabase.rpc("create_job_card", {
+            p_job_name: job.job_name,
+            p_customer_name: job.customer_name || null,
+            p_design_requirements: job.design_requirements || null,
+            p_design_image_url: allImages[0] || null,
+            p_design_image_urls: allImages,
+            p_height: Number(job.height || 0),
+            p_breadth: Number(job.breadth || 0),
+            p_length: Number(job.length || 0),
+            p_sheet_count: Number(job.sheet_count || 0),
+          });
+          if (error) throw error;
+        });
     if (saved) {
       setOpen(false);
       clearJobForm();
@@ -1480,7 +1666,6 @@ function JobsModule({
     setEditing(item);
     setJob({
       job_name: item.job_name || "",
-      project_name: item.project_name || "",
       customer_name: item.customer_name || "",
       design_requirements: item.design_requirements || "",
       height: item.height ?? "",
@@ -1496,12 +1681,14 @@ function JobsModule({
   const deleteJob = async (item) => {
     if (
       !window.confirm(
-        `Delete job ${item.job_name}? Its BOM items will also be deleted.`,
+        `Delete job card ${item.job_name}? Its BOM items will also be deleted.`,
       )
     )
       return;
     const deleted = await run(async () => {
-      const { error } = await supabase.from("jobs").delete().eq("id", item.id);
+      const { error } = await supabase.rpc("delete_job_card", {
+        p_job_id: item.id,
+      });
       if (error) throw error;
     });
     if (deleted) {
@@ -1511,6 +1698,20 @@ function JobsModule({
         clearJobForm();
       }
     }
+  };
+  const completeJob = async (item) => {
+    if (
+      !window.confirm(
+        `Mark job card "${item.job_name}" as completed? This deducts its BOM items from Raw Materials and adds quantity 1 "${item.job_name}" to Finished Goods.`,
+      )
+    )
+      return;
+    await run(async () => {
+      const { error } = await supabase.rpc("complete_job_card", {
+        p_job_id: item.id,
+      });
+      if (error) throw error;
+    });
   };
   const addBom = async (event) => {
     event.preventDefault();
@@ -1542,13 +1743,13 @@ function JobsModule({
           .join(" ");
         const searchable = [
           item.job_name,
-          item.project_name,
           item.customer_name,
           item.design_requirements,
           item.height,
           item.breadth,
           item.length,
           item.sheet_count,
+          item.status,
           bomText,
         ]
           .filter(Boolean)
@@ -1569,8 +1770,7 @@ function JobsModule({
       <div className="module-heading">
         <div>
           <p>
-            Create a job before production. Design requirements and BOM are
-            planned here; this page never changes stock.
+            Create a job card with sheets from inventory and BOM purchase requests. Completing a job card deducts BOM items and adds 1 finished good.
           </p>
         </div>
         {canManageJobs && (
@@ -1584,13 +1784,13 @@ function JobsModule({
             }}
           >
             <Plus size={17} />
-            Create job
+            Create job card
           </button>
         )}
       </div>
       {!canManageJobs && (
         <p className="access-note">
-          Jobs, design requirements, and BOM are maintained by the Manager or Design team.
+          Job cards are accessed only by the Manufacturing Admin and Manufacturing Manager.
         </p>
       )}
       {open && canManageJobs && (
@@ -1599,11 +1799,6 @@ function JobsModule({
             label="Job name"
             value={job.job_name}
             onChange={(e) => setJob({ ...job, job_name: e.target.value })}
-          />
-          <Field
-            label="Project name"
-            value={job.project_name}
-            onChange={(e) => setJob({ ...job, project_name: e.target.value })}
           />
           <Field
             label="Customer"
@@ -1628,8 +1823,6 @@ function JobsModule({
               onChange={(event) => {
                 const newImages = Array.from(event.target.files || []);
                 setDesignImages((current) => [...current, ...newImages]);
-                // Clear the picker after every selection. This lets the user
-                // select more images, including another file from the same folder.
                 setImageInputKey((current) => current + 1);
               }}
             />
@@ -1679,25 +1872,25 @@ function JobsModule({
             onChange={(e) => setJob({ ...job, length: e.target.value })}
           />
           <Field
-            label="No. of sheets"
+            label={`No. of sheets (Available in inventory: ${availableSheets})`}
             type="number"
             value={job.sheet_count}
             onChange={(e) => setJob({ ...job, sheet_count: e.target.value })}
           />
           {formError && <p className="form-error">{formError}</p>}
           <button className="primary-button compact" disabled={saving}>
-            {saving ? "Saving job…" : editing ? "Save job changes" : "Save job"}
+            {saving ? "Saving job card…" : editing ? "Save job card changes" : "Save job card"}
           </button>
         </form>
       )}
       <section className="panel table-panel">
         <div className="job-table-heading">
           <div>
-            <h3>Jobs</h3>
-            <p>Search using natural words such as customer, material, project, requirement, or dimension.</p>
+            <h3>Job cards</h3>
+            <p>Click a job card to plan its BOM materials, or search by customer, material, requirement, or dimension.</p>
           </div>
           <label className="job-search">
-            <span>Search jobs</span>
+            <span>Search job cards</span>
             <input
               value={jobSearch}
               onChange={(event) => setJobSearch(event.target.value)}
@@ -1710,7 +1903,6 @@ function JobsModule({
             <thead>
               <tr>
                 <th>Job</th>
-                <th>Project</th>
                 <th>Customer</th>
                 <th>Requirements</th>
                 <th>Design image</th>
@@ -1730,7 +1922,6 @@ function JobsModule({
                   onClick={() => setSelected(item.id)}
                 >
                   <td>{item.job_name}</td>
-                  <td>{item.project_name || "—"}</td>
                   <td>{item.customer_name || "—"}</td>
                   <td>{item.design_requirements || "—"}</td>
                   <td>
@@ -1764,9 +1955,13 @@ function JobsModule({
                   <td>{item.breadth || "—"}</td>
                   <td>{item.length || "—"}</td>
                   <td>{item.sheet_count || "—"}</td>
-                  <td>{item.status}</td>
+                  <td>
+                    <span className={`work-status ${item.status === "completed" ? "completed" : "pending"}`}>
+                      {item.status}
+                    </span>
+                  </td>
                   {canManageJobs && (
-                    <td>
+                    <td className="action-cell">
                       <button
                         className="row-action"
                         onClick={(event) => {
@@ -1776,6 +1971,17 @@ function JobsModule({
                       >
                         Edit job
                       </button>
+                      {item.status !== "completed" && (
+                        <button
+                          className="row-action row-complete"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            completeJob(item);
+                          }}
+                        >
+                          Completed job
+                        </button>
+                      )}
                       <button
                         className="row-action row-delete"
                         onClick={(event) => {
@@ -1794,7 +2000,7 @@ function JobsModule({
         ) : (
           <div className="empty">
             <FileBarChart size={27} />
-            {jobs.length ? "No jobs match this search." : "No jobs created."}
+            {jobs.length ? "No job cards match this search." : "No job cards created."}
           </div>
         )}
       </section>
@@ -1835,7 +2041,7 @@ function JobsModule({
             <button className="primary-button compact">Add BOM item</button>
           </form>
           <section className="panel table-panel">
-            <h3>Selected job BOM</h3>
+            <h3>Selected job card BOM</h3>
             {selectedBom.length ? (
               <table>
                 <thead>
@@ -1856,7 +2062,7 @@ function JobsModule({
                 </tbody>
               </table>
             ) : (
-              <div className="empty">No BOM items planned for this job.</div>
+              <div className="empty">No BOM items planned for this job card.</div>
             )}
           </section>
         </>
@@ -1864,72 +2070,177 @@ function JobsModule({
     </>
   );
 }
-function PurchaseOrders({ rows, purchaseRequests, role, onSave, onDelete, onReceive }) {
-  const [open, setOpen] = useState(false);
+function PurchaseOrders({
+  rows,
+  purchaseRequests,
+  materials,
+  role,
+  department,
+  onCreateRequest,
+  onAcceptRequest,
+  onSave,
+  onDelete,
+  onReceive,
+}) {
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [poOpen, setPoOpen] = useState(false);
   const [editing, setEditing] = useState(null);
-  const [bomRequestId, setBomRequestId] = useState(null);
+  const [activeRequest, setActiveRequest] = useState(null);
   const [formError, setFormError] = useState("");
   const [deliveryDates, setDeliveryDates] = useState({});
-  const canReceive = ["superadmin", "manager"].includes(role);
-  const blank = {
+
+  const isSuperAdmin = role === "superadmin";
+  const canRequest =
+    isSuperAdmin ||
+    (department === "Manufacturing" && ["manager", "admin"].includes(role));
+  const canAcceptCreatePo =
+    isSuperAdmin ||
+    (department === "Marketing" && ["manager", "admin"].includes(role));
+  const canReceive =
+    isSuperAdmin ||
+    (department === "Manufacturing" && ["manager", "admin"].includes(role));
+
+  const [requestForm, setRequestForm] = useState({
+    material: "Sheets",
+    material_quantity: "",
+    material_unit: "Sheets",
+    notes: "",
+  });
+
+  const blankPo = {
     supplier: "",
-    po_number: "",
     material: "",
     material_code: "",
     material_quantity: "",
     material_unit: "",
     material_unit_cost: "",
   };
-  const [form, setForm] = useState(blank);
-  const submit = async (event) => {
+  const [poForm, setPoForm] = useState(blankPo);
+
+  const semanticMaterialOptions = useMemo(() => {
+    const map = new Map();
+    map.set("sheets", {
+      id: "default-sheets",
+      label: "Sheets",
+      sublabel: "Default constant material (updates inventory on receipt)",
+      keywords: "sheet plate panel default",
+      unit: "Sheets",
+      existing: materials.some(
+        (m) => m.name?.trim().toLowerCase() === "sheets",
+      ),
+    });
+    materials.forEach((m) => {
+      const key = m.name.trim().toLowerCase();
+      map.set(key, {
+        id: m.id,
+        label: m.name,
+        sublabel: `Already in inventory: ${m.stock} ${m.unit} — quantity will be updated`,
+        keywords: `${m.name} ${m.unit} existing`,
+        unit: m.unit,
+        existing: true,
+      });
+    });
+    rows.forEach((r) => {
+      if (!r.material_name) return;
+      const key = r.material_name.trim().toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          id: `po-${key}`,
+          label: r.material_name,
+          sublabel: `Previously ordered (${r.unit}) — quantity will be updated`,
+          keywords: `${r.material_name} ${r.unit} previous`,
+          unit: r.unit,
+          existing: true,
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [materials, rows]);
+
+  const submitRequest = async (event) => {
     event.preventDefault();
-    if (Number(form.material_quantity) <= 0) {
+    if (!requestForm.material.trim()) {
+      setFormError("Select or enter a material name.");
+      return;
+    }
+    if (Number(requestForm.material_quantity) <= 0) {
       setFormError("Quantity must be greater than zero.");
       return;
     }
-    if (Number(form.material_unit_cost) < 0 || form.material_unit_cost === "") {
+    if (!requestForm.material_unit) {
+      setFormError("Select a unit.");
+      return;
+    }
+    setFormError("");
+    const saved = await onCreateRequest(requestForm);
+    if (saved) {
+      setRequestOpen(false);
+      setRequestForm({
+        material: "Sheets",
+        material_quantity: "",
+        material_unit: "Sheets",
+        notes: "",
+      });
+    }
+  };
+
+  const submitPo = async (event) => {
+    event.preventDefault();
+    if (!poForm.supplier.trim()) {
+      setFormError("Enter the vendor name.");
+      return;
+    }
+    if (Number(poForm.material_quantity) <= 0) {
+      setFormError("Quantity must be greater than zero.");
+      return;
+    }
+    if (
+      Number(poForm.material_unit_cost) < 0 ||
+      poForm.material_unit_cost === ""
+    ) {
       setFormError("Enter the unit cost.");
       return;
     }
     setFormError("");
-    const po = form;
-    const saved = await onSave(
-      {
-        ...po,
-        material_code: "",
-        material_quantity: Number(po.material_quantity),
-        material_unit_cost: Number(po.material_unit_cost),
-      },
-      editing?.id,
-      bomRequestId,
-    );
+    const saved = activeRequest
+      ? await onAcceptRequest(activeRequest.id, poForm)
+      : await onSave(
+          {
+            ...poForm,
+            material_code: "",
+            material_quantity: Number(poForm.material_quantity),
+            material_unit_cost: Number(poForm.material_unit_cost),
+          },
+          editing?.id,
+        );
     if (saved) {
-      setOpen(false);
+      setPoOpen(false);
       setEditing(null);
-      setBomRequestId(null);
-      setForm(blank);
+      setActiveRequest(null);
+      setPoForm(blankPo);
     }
   };
-  const edit = (row) => {
+
+  const editPo = (row) => {
     setEditing(row);
-    setForm({
+    setActiveRequest(null);
+    setPoForm({
       supplier: row.supplier_name || "",
-      po_number: row.purchase_order_number || "",
       material: row.material_name || "",
       material_code: "",
       material_quantity: row.quantity || "",
       material_unit: row.unit || "",
       material_unit_cost: row.unit_cost || "",
     });
-    setBomRequestId(null);
-    setOpen(true);
+    setFormError("");
+    setPoOpen(true);
   };
-  const buyForBomRequest = (request) => {
+
+  const acceptRequest = (request) => {
     setEditing(null);
-    setBomRequestId(request.id);
-    setForm({
+    setActiveRequest(request);
+    setPoForm({
       supplier: "",
-      po_number: "",
       material: request.material_name || "",
       material_code: "",
       material_quantity: request.planned_quantity || "",
@@ -1937,148 +2248,208 @@ function PurchaseOrders({ rows, purchaseRequests, role, onSave, onDelete, onRece
       material_unit_cost: "",
     });
     setFormError("");
-    setOpen(true);
+    setPoOpen(true);
   };
+
   const remove = async (row) => {
-    const label = row.purchase_order_number
-      ? `PO ${row.purchase_order_number}`
-      : "this purchase order";
     if (
       !window.confirm(
-        `Delete ${label}? Its received stock will be reversed if it has not been issued.`,
+        `Delete purchase order for ${row.material_name}? Its received stock will be reversed if it has not been issued.`,
       )
     )
       return;
     const deleted = await onDelete(row.id);
     if (deleted && editing?.id === row.id) {
-      setOpen(false);
+      setPoOpen(false);
       setEditing(null);
-      setForm(blank);
+      setPoForm(blankPo);
     }
   };
+
+  const selectedIsExisting = materials.some(
+    (m) => m.name?.trim().toLowerCase() === requestForm.material.trim().toLowerCase(),
+  );
+
   return (
     <>
       <div className="module-heading">
         <div>
           <p>
-            Purchase Orders record ordered materials. Raw Materials inventory is
-            updated only after a Manager or Superadmin confirms delivery.
+            Manufacturing Manager/Admin creates purchase requests (Sheets defaulted without quantity). Marketing Manager/Admin accepts and creates the PO. Manufacturing Manager/Admin enters the received date to add stock to inventory.
           </p>
         </div>
-        <button
-          className="primary-button compact"
-          onClick={() => {
-            setEditing(null);
-            setBomRequestId(null);
-            setForm(blank);
-            setOpen(!open);
-          }}
-        >
-          <Plus size={17} />
-          Create purchase order
-        </button>
+        {canRequest && (
+          <button
+            className="primary-button compact"
+            onClick={() => {
+              setRequestOpen(!requestOpen);
+              setPoOpen(false);
+              setFormError("");
+            }}
+          >
+            <Plus size={17} />
+            Create purchase order request
+          </button>
+        )}
       </div>
-      {purchaseRequests.filter((request) => request.status === "pending").length > 0 && (
-        <section className="panel table-panel purchase-request-panel">
-          <h3>BOM material purchase requests</h3>
-          <p className="table-intro">
-            These materials were planned in a Job BOM. Create their Purchase Order here, then confirm delivery when the goods arrive.
-          </p>
-          <table>
-            <thead>
-              <tr>
-                <th>Job</th>
-                <th>Material</th>
-                <th>Quantity</th>
-                <th>Unit</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {purchaseRequests
-                .filter((request) => request.status === "pending")
-                .map((request) => (
-                  <tr key={request.id}>
-                    <td>{request.jobs?.job_name || "—"}</td>
-                    <td>{request.material_name}</td>
-                    <td>{request.planned_quantity}</td>
-                    <td>{request.unit}</td>
-                    <td>
-                      <button
-                        className="row-action"
-                        onClick={() => buyForBomRequest(request)}
-                      >
-                        Buy and create PO
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </section>
-      )}
-      {open && (
-        <form className="record-form panel" onSubmit={submit}>
-          <Field
-            label="Vendor name"
-            value={form.supplier}
-            onChange={(e) => setForm({ ...form, supplier: e.target.value })}
-          />
-          <Field
-            label="PO number"
-            value={form.po_number}
-            onChange={(e) => setForm({ ...form, po_number: e.target.value })}
-          />
-          <Field
-            label="Raw material name"
-            value={form.material}
-            onChange={(e) => setForm({ ...form, material: e.target.value })}
+
+      {requestOpen && canRequest && (
+        <form className="record-form panel" onSubmit={submitRequest}>
+          <SemanticSearchSelect
+            label={`Material (${selectedIsExisting ? "Existing — updates quantity" : "New — adds to inventory"})`}
+            placeholder="Search previously purchased items or type new..."
+            items={semanticMaterialOptions}
+            textValue={requestForm.material}
+            allowCustom
+            onTextChange={(next) =>
+              setRequestForm({ ...requestForm, material: next })
+            }
+            onSelect={(item) => {
+              if (!item) return;
+              setRequestForm({
+                ...requestForm,
+                material: item.label,
+                material_unit: item.unit || requestForm.material_unit || "Sheets",
+              });
+            }}
           />
           <Field
             label="Quantity"
             type="number"
-            value={form.material_quantity}
+            placeholder="Enter quantity"
+            value={requestForm.material_quantity}
             onChange={(e) =>
-              setForm({ ...form, material_quantity: e.target.value })
+              setRequestForm({ ...requestForm, material_quantity: e.target.value })
             }
           />
           <Field
             label="Unit"
             type="unit"
-            value={form.material_unit}
+            value={requestForm.material_unit}
             onChange={(e) =>
-              setForm({ ...form, material_unit: e.target.value })
+              setRequestForm({ ...requestForm, material_unit: e.target.value })
+            }
+          />
+          <Field
+            label="Notes (optional)"
+            required={false}
+            value={requestForm.notes}
+            onChange={(e) =>
+              setRequestForm({ ...requestForm, notes: e.target.value })
+            }
+          />
+          {formError && <p className="form-error">{formError}</p>}
+          <button className="primary-button compact">
+            Send to Marketing for PO
+          </button>
+        </form>
+      )}
+
+      {poOpen && canAcceptCreatePo && (
+        <form className="record-form panel" onSubmit={submitPo}>
+          <Field
+            label="Vendor name"
+            value={poForm.supplier}
+            onChange={(e) => setPoForm({ ...poForm, supplier: e.target.value })}
+          />
+          <Field
+            label="Raw material name"
+            value={poForm.material}
+            readOnly={Boolean(activeRequest)}
+            onChange={(e) => setPoForm({ ...poForm, material: e.target.value })}
+          />
+          <Field
+            label="Quantity"
+            type="number"
+            value={poForm.material_quantity}
+            onChange={(e) =>
+              setPoForm({ ...poForm, material_quantity: e.target.value })
+            }
+          />
+          <Field
+            label="Unit"
+            type="unit"
+            value={poForm.material_unit}
+            onChange={(e) =>
+              setPoForm({ ...poForm, material_unit: e.target.value })
             }
           />
           <Field
             label="Unit cost"
             type="number"
-            value={form.material_unit_cost}
+            value={poForm.material_unit_cost}
             onChange={(e) =>
-              setForm({ ...form, material_unit_cost: e.target.value })
+              setPoForm({ ...poForm, material_unit_cost: e.target.value })
             }
           />
           {formError && <p className="form-error">{formError}</p>}
           <button className="primary-button compact">
-            {editing
-              ? "Save PO changes"
-              : bomRequestId
-                ? "Create purchase order"
-                : "Save purchase order"}
+            {editing ? "Save PO changes" : "Accept & create PO"}
           </button>
         </form>
       )}
+
+      {purchaseRequests.length > 0 && (
+        <section className="panel table-panel purchase-request-panel">
+          <h3>Purchase requests (Manufacturing & Job Card BOM)</h3>
+          <p className="table-intro">
+            Marketing Manager/Admin accepts pending requests to create a PO. Once Manufacturing confirms receipt, the request status becomes Purchased.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>Material</th>
+                <th>Quantity</th>
+                <th>Unit</th>
+                <th>Status</th>
+                {canAcceptCreatePo && <th>Action</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {purchaseRequests.map((request) => (
+                <tr key={request.id}>
+                  <td>{request.jobs?.job_name ? `Job Card: ${request.jobs.job_name}` : "Manufacturing PO Request"}</td>
+                  <td>{request.material_name}</td>
+                  <td>{request.planned_quantity}</td>
+                  <td>{request.unit}</td>
+                  <td>
+                    <span className={`work-status ${request.status === "purchased" ? "completed" : "pending"}`}>
+                      {request.status}
+                    </span>
+                  </td>
+                  {canAcceptCreatePo && (
+                    <td>
+                      {request.status === "pending" ? (
+                        <button
+                          className="row-action"
+                          onClick={() => acceptRequest(request)}
+                        >
+                          Accept & create PO
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
       <section className="panel table-panel">
+        <h3>Created purchase orders</h3>
         {rows.length ? (
           <table>
             <thead>
               <tr>
                 <th>Vendor</th>
-                <th>PO no.</th>
                 <th>Material</th>
                 <th>Quantity</th>
                 <th>Unit</th>
-                <th>Delivery status</th>
+                <th>Delivery & inventory receipt</th>
                 <th>Total</th>
                 <th>Action</th>
               </tr>
@@ -2087,13 +2458,12 @@ function PurchaseOrders({ rows, purchaseRequests, role, onSave, onDelete, onRece
               {rows.map((row) => (
                 <tr key={row.id}>
                   <td>{row.supplier_name}</td>
-                  <td>{row.purchase_order_number}</td>
                   <td>{row.material_name}</td>
                   <td>{row.quantity}</td>
                   <td>{row.unit}</td>
                   <td>
                     {row.status === "received" ? (
-                      <>Delivered {row.received_at ? new Date(row.received_at).toLocaleDateString("en-IN") : ""}</>
+                      <>Received {row.received_at ? new Date(row.received_at).toLocaleDateString("en-IN") : ""}</>
                     ) : canReceive ? (
                       <span className="delivery-action">
                         <input
@@ -2108,24 +2478,26 @@ function PurchaseOrders({ rows, purchaseRequests, role, onSave, onDelete, onRece
                           onClick={() => {
                             const date = deliveryDates[row.id];
                             if (!date) {
-                              setFormError("Choose a delivery date before marking a PO delivered.");
+                              setFormError("Choose the received date before adding to inventory.");
                               return;
                             }
                             onReceive(row.id, date);
                           }}
                         >
-                          Mark delivered
+                          Receive to inventory
                         </button>
                       </span>
                     ) : (
-                      "Awaiting delivery approval"
+                      "Awaiting Manufacturing receipt"
                     )}
                   </td>
                   <td>{money.format(row.total_amount || 0)}</td>
                   <td>
-                    <button className="row-action" onClick={() => edit(row)}>
-                      Edit PO
-                    </button>
+                    {canAcceptCreatePo && row.status !== "received" && (
+                      <button className="row-action" onClick={() => editPo(row)}>
+                        Edit PO
+                      </button>
+                    )}
                     <button
                       className="row-action row-delete"
                       onClick={() => remove(row)}
@@ -2140,7 +2512,7 @@ function PurchaseOrders({ rows, purchaseRequests, role, onSave, onDelete, onRece
         ) : (
           <div className="empty">
             <ClipboardList size={27} />
-            No purchase orders created.
+            No purchase orders created yet.
           </div>
         )}
       </section>
@@ -2148,29 +2520,30 @@ function PurchaseOrders({ rows, purchaseRequests, role, onSave, onDelete, onRece
   );
 }
 function WorkInProgressModule({ rows }) {
+  const activeRows = rows.filter((item) => Number(item.quantity) > 0);
   return (
     <section className="panel table-panel">
       <div className="inventory-section-heading">
         <div>
           <h3>Work in progress</h3>
-          <p>Completed intermediate processes are tracked here until the final process moves the item to Finished Goods.</p>
+          <p>Completed intermediate processes are stored here and can be procured by the next process without approval.</p>
         </div>
       </div>
-      {rows.length ? (
+      {activeRows.length ? (
         <table>
           <thead>
             <tr>
-              <th>Product</th>
+              <th>Item / Product</th>
               <th>Completed process</th>
               <th>Completed by</th>
-              <th>Quantity</th>
+              <th>Available quantity</th>
               <th>Completed at</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((item) => (
+            {activeRows.map((item) => (
               <tr key={item.id}>
-                <td>{item.products?.name || "—"}</td>
+                <td>{item.item_name || item.products?.name || "—"}</td>
                 <td>{item.process_definitions?.name || "—"}</td>
                 <td>{item.employees?.full_name || "—"}</td>
                 <td>{item.quantity}</td>
@@ -2182,7 +2555,7 @@ function WorkInProgressModule({ rows }) {
       ) : (
         <div className="empty">
           <Workflow size={27} />
-          No work in progress recorded.
+          No work in progress available.
         </div>
       )}
     </section>
@@ -2190,34 +2563,71 @@ function WorkInProgressModule({ rows }) {
 }
 function MaterialProcurement({
   role,
+  department,
   materials,
+  workInProgress,
   requests,
-  onAdd,
+  onProcure,
   onApprove,
   onRelease,
   onDelete,
 }) {
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ raw_material_id: "", quantity: "" });
+  const [selectedItem, setSelectedItem] = useState(null);
+  const [quantity, setQuantity] = useState("");
   const [error, setError] = useState("");
+  const canApprove =
+    role === "superadmin" ||
+    (department === "Manufacturing" && ["manager", "admin"].includes(role));
+
+  const procurementItems = useMemo(() => {
+    const rawOptions = materials
+      .filter((m) => Number(m.stock) > 0)
+      .map((m) => ({
+        id: m.id,
+        type: "raw_material",
+        stock: Number(m.stock),
+        unit: m.unit,
+        label: m.name,
+        sublabel: `Raw Material · Available: ${m.stock} ${m.unit} (Requires Manufacturing Manager/Admin approval)`,
+        keywords: `raw material ${m.name} ${m.unit}`,
+      }));
+    const wipOptions = workInProgress
+      .filter((w) => Number(w.quantity) > 0)
+      .map((w) => {
+        const displayName = w.item_name || w.products?.name || "WIP Item";
+        const procName = w.process_definitions?.name || "Previous process";
+        return {
+          id: w.id,
+          type: "wip",
+          stock: Number(w.quantity),
+          unit: "Units",
+          label: `${displayName} — from ${procName}`,
+          sublabel: `Work in Progress · Available: ${w.quantity} (No approval required)`,
+          keywords: `wip work in progress ${displayName} ${procName} ${w.products?.name || ""}`,
+        };
+      });
+    return [...wipOptions, ...rawOptions];
+  }, [materials, workInProgress]);
+
   const submit = async (event) => {
     event.preventDefault();
-    const material = materials.find((item) => item.id === form.raw_material_id);
-    if (!material || !Number.isFinite(Number(form.quantity)) || Number(form.quantity) <= 0) {
-      setError("Select a material and enter a quantity greater than zero.");
+    if (!selectedItem || !Number.isFinite(Number(quantity)) || Number(quantity) <= 0) {
+      setError("Search and select an item, then enter a quantity greater than zero.");
       return;
     }
-    if (Number(form.quantity) > Number(material.stock)) {
-      setError("Requested quantity exceeds available stock.");
+    if (Number(quantity) > selectedItem.stock) {
+      setError(`Requested quantity exceeds available stock (${selectedItem.stock}).`);
       return;
     }
-    const result = await onAdd({
-      ...form,
-      quantity: Number(form.quantity),
-      purpose: null,
+    const result = await onProcure({
+      target_type: selectedItem.type,
+      target_id: selectedItem.id,
+      quantity: Number(quantity),
     });
     if (result) {
-      setForm({ raw_material_id: "", quantity: "" });
+      setSelectedItem(null);
+      setQuantity("");
       setError("");
       setOpen(false);
     }
@@ -2228,8 +2638,7 @@ function MaterialProcurement({
         <div>
           <h2>Material procurement</h2>
           <p>
-            Request available raw material. A Manager must approve before
-            release.
+            Search Raw Materials or Work in Progress. Raw materials require Manufacturing Manager/Admin approval; Work in Progress is procured immediately without approval.
           </p>
         </div>
         <button
@@ -2237,39 +2646,34 @@ function MaterialProcurement({
           onClick={() => setOpen(!open)}
         >
           <Plus size={17} />
-          Request material
+          Procure material
         </button>
       </div>
       {open && (
         <form className="record-form panel" noValidate onSubmit={submit}>
-          <label className="field">
-            <span>Raw material</span>
-            <select
-              value={form.raw_material_id}
-              onChange={(event) => {
-                setForm({ ...form, raw_material_id: event.target.value });
-                setError("");
-              }}
-            >
-              <option value="">Select available material</option>
-              {materials.map((material) => (
-                <option key={material.id} value={material.id}>
-                  {material.name} — {material.stock} {material.unit}
-                </option>
-              ))}
-            </select>
-          </label>
+          <SemanticSearchSelect
+            label="Raw material or Work in Progress"
+            placeholder="Semantic search material or WIP process output..."
+            items={procurementItems}
+            selectedId={selectedItem?.id || ""}
+            onSelect={(item) => {
+              setSelectedItem(item);
+              setError("");
+            }}
+          />
           <Field
-            label="Quantity requested"
+            label={`Quantity${selectedItem ? ` (max ${selectedItem.stock})` : ""}`}
             type="number"
-            value={form.quantity}
+            value={quantity}
             onChange={(event) => {
-              setForm({ ...form, quantity: event.target.value });
+              setQuantity(event.target.value);
               setError("");
             }}
           />
           {error && <p className="form-error">{error}</p>}
-          <button className="primary-button compact">Submit request</button>
+          <button className="primary-button compact">
+            {selectedItem?.type === "wip" ? "Procure WIP immediately" : "Submit raw material request"}
+          </button>
         </form>
       )}
       <section className="panel table-panel">
@@ -2277,7 +2681,8 @@ function MaterialProcurement({
           <table>
             <thead>
               <tr>
-                <th>Material</th>
+                <th>Item</th>
+                <th>Source</th>
                 <th>Quantity</th>
                 <th>Status</th>
                 <th>Action</th>
@@ -2286,9 +2691,10 @@ function MaterialProcurement({
             <tbody>
               {requests.map((request) => (
                 <tr key={request.id}>
-                  <td>{request.raw_materials?.name}</td>
+                  <td>{request.item_name || request.raw_materials?.name || "—"}</td>
+                  <td>{request.item_type === "wip" ? "Work in progress" : "Raw material"}</td>
                   <td>
-                    {request.quantity} {request.raw_materials?.unit}
+                    {request.quantity} {request.raw_materials?.unit || ""}
                   </td>
                   <td>
                     <b className={`status status-${request.status}`}>
@@ -2304,7 +2710,7 @@ function MaterialProcurement({
                         >
                           Delete
                         </button>
-                        {["manager", "admin", "superadmin"].includes(role) && (
+                        {canApprove && (
                           <button
                             className="row-action"
                             onClick={() => onApprove(request.id)}
@@ -2322,6 +2728,7 @@ function MaterialProcurement({
                         Release material
                       </button>
                     )}
+                    {request.status === "released" && "Procured"}
                   </td>
                 </tr>
               ))}
@@ -2330,7 +2737,7 @@ function MaterialProcurement({
         ) : (
           <div className="empty">
             <Warehouse size={27} />
-            No material requests yet.
+            No material procurement requests yet.
           </div>
         )}
       </section>
@@ -2345,6 +2752,7 @@ function DispatchModule({ products, rows, onDispatch }) {
     customer_name: "",
     dispatch_number: "",
     quantity: "",
+    cost: "",
   });
   const selected = products.find((product) => product.id === form.product_id);
   const submit = async (event) => {
@@ -2365,6 +2773,10 @@ function DispatchModule({ products, rows, onDispatch }) {
       setError(`Only ${selected.stock} units are available for dispatch.`);
       return;
     }
+    if (form.cost === "" || !Number.isFinite(Number(form.cost)) || Number(form.cost) < 0) {
+      setError("Enter a valid dispatch cost.");
+      return;
+    }
     const saved = await onDispatch(form);
     if (saved) {
       setOpen(false);
@@ -2374,6 +2786,7 @@ function DispatchModule({ products, rows, onDispatch }) {
         customer_name: "",
         dispatch_number: "",
         quantity: "",
+        cost: "",
       });
     }
   };
@@ -2383,8 +2796,7 @@ function DispatchModule({ products, rows, onDispatch }) {
         <div>
           <h2>Dispatch</h2>
           <p>
-            Dispatch only from finished goods inventory. Quantity cannot exceed
-            available stock.
+            Maintained by Manufacturing Manager and Admin. Dispatch from finished goods inventory with cost tracking.
           </p>
         </div>
         <button
@@ -2438,6 +2850,15 @@ function DispatchModule({ products, rows, onDispatch }) {
               setError("");
             }}
           />
+          <Field
+            label="Cost"
+            type="number"
+            value={form.cost}
+            onChange={(event) => {
+              setForm({ ...form, cost: event.target.value });
+              setError("");
+            }}
+          />
           {error && <p className="form-error">{error}</p>}
           <button className="primary-button compact">Confirm dispatch</button>
         </form>
@@ -2451,6 +2872,7 @@ function DispatchModule({ products, rows, onDispatch }) {
                 <th>Customer</th>
                 <th>Dispatch no.</th>
                 <th>Quantity</th>
+                <th>Cost</th>
               </tr>
             </thead>
             <tbody>
@@ -2460,6 +2882,7 @@ function DispatchModule({ products, rows, onDispatch }) {
                   <td>{row.customer_name}</td>
                   <td>{row.dispatch_number || "—"}</td>
                   <td>{row.quantity}</td>
+                  <td>{money.format(row.cost || 0)}</td>
                 </tr>
               ))}
             </tbody>
@@ -2480,30 +2903,74 @@ function ProductionModule({
   employees,
   assignments,
   role,
+  department,
   assignedProcess,
   employee,
+  onStartAssignment,
   onCompleteAssignment,
   onAssignProcess,
 }) {
   const [assignmentOpen, setAssignmentOpen] = useState(false);
   const [assignmentProductId, setAssignmentProductId] = useState("");
-  const canAssignProcesses = ["superadmin", "admin", "manager"].includes(role);
+  const [completionInputs, setCompletionInputs] = useState({});
+  const [actionError, setActionError] = useState("");
+  const isSuperAdmin = role === "superadmin";
+  const canAssignProcesses =
+    isSuperAdmin ||
+    (department === "Manufacturing" && ["admin", "manager"].includes(role));
+  const assignableProducts = isSuperAdmin
+    ? products
+    : products.filter((product) => product.assigned_manager_id === employee?.id);
+  const manufacturingEmployees = useMemo(
+    () =>
+      employees
+        .filter(
+          (person) =>
+            person.department === "Manufacturing" &&
+            person.role === "employee" &&
+            person.login_status === "active",
+        )
+        .map((person) => ({
+          id: person.id,
+          label: person.full_name,
+          sublabel: `${person.department} · ${person.email}`,
+          keywords: `${person.full_name} ${person.email} ${person.department} ${person.role}`,
+        })),
+    [employees],
+  );
   const selectedProcesses = processes.filter(
     (process) => process.product_id === assignmentProductId,
   );
   const assignmentFor = (processId) =>
     assignments.find((assignment) => assignment.process_id === processId);
   const visibleAssignments = canAssignProcesses
-    ? assignments
+    ? isSuperAdmin
+      ? assignments
+      : assignments.filter((assignment) => {
+          const prod = products.find((p) => p.id === assignment.product_id);
+          return (
+            prod?.assigned_manager_id === employee?.id ||
+            assignment.employee_id === employee?.id
+          );
+        })
     : assignments.filter((assignment) => assignment.employee_id === employee?.id);
+
+  const getCompletion = (id) =>
+    completionInputs[id] || { quantity: "", customName: "" };
+  const setCompletion = (id, patch) =>
+    setCompletionInputs((current) => ({
+      ...current,
+      [id]: { ...getCompletion(id), ...patch },
+    }));
+
   return (
     <>
       <div className="module-heading">
         <div>
           <p>
             {assignedProcess
-              ? `My assigned process: ${assignedProcess.name}${assignedProcess.products?.name ? ` — ${assignedProcess.products.name}` : ""}. Mark the work completed after you finish it.`
-              : "View your assigned work and mark it completed when the process is finished."}
+              ? `My assigned process: ${assignedProcess.name}${assignedProcess.products?.name ? ` — ${assignedProcess.products.name}` : ""}. Procure materials, start work, then enter quantity & optional rename to complete.`
+              : "Manufacturing Manager/Admin assigns processes for their assigned products to Manufacturing employees."}
           </p>
         </div>
         {canAssignProcesses && (
@@ -2518,47 +2985,55 @@ function ProductionModule({
       </div>
       {assignmentOpen && canAssignProcesses && (
         <section className="panel process-assignment-panel">
-          <h3>Assign employees to product processes</h3>
+          <h3>Assign Manufacturing employees to product processes</h3>
           <p>
-            Choose a product to view every process defined for it, then assign an employee to each process.
+            {assignableProducts.length
+              ? "Choose one of your assigned products, then use semantic search to assign a Manufacturing employee to each process."
+              : "No products have been assigned to you by Super Admin in Process Builder yet."}
           </p>
-          <label className="field assignment-product">
-            <span>Product</span>
-            <select
-              value={assignmentProductId}
-              onChange={(event) => setAssignmentProductId(event.target.value)}
-            >
-              <option value="">Select product</option>
-              {products.map((product) => (
-                <option key={product.id} value={product.id}>
-                  {product.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {assignableProducts.length > 0 && (
+            <label className="field assignment-product">
+              <span>Product</span>
+              <select
+                value={assignmentProductId}
+                onChange={(event) => setAssignmentProductId(event.target.value)}
+              >
+                <option value="">Select product</option>
+                {assignableProducts.map((product) => (
+                  <option key={product.id} value={product.id}>
+                    {product.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {assignmentProductId && (
             selectedProcesses.length ? (
               <div className="process-assignment-list">
                 {selectedProcesses.map((process, index) => {
                   const assignment = assignmentFor(process.id);
                   return (
-                    <label className="field" key={process.id}>
-                      <span>Process {index + 1}: {process.name}</span>
-                      <select
-                        value={assignment?.employee_id || ""}
-                        onChange={(event) => {
-                          const nextEmployeeId = event.target.value;
-                          onAssignProcess(nextEmployeeId, process.id);
+                    <div className="process-assign-item" key={process.id}>
+                      <SemanticSearchSelect
+                        label={`Process ${index + 1}: ${process.name}`}
+                        placeholder="Semantic search Manufacturing employee..."
+                        items={manufacturingEmployees}
+                        selectedId={assignment?.employee_id || ""}
+                        onSelect={(selectedEmp) => {
+                          onAssignProcess(selectedEmp ? selectedEmp.id : null, process.id);
                         }}
-                      >
-                        <option value="">No employee assigned</option>
-                        {employees.map((person) => (
-                          <option key={person.id} value={person.id}>
-                            {person.full_name} {person.department ? `— ${person.department}` : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        emptyText="No active Manufacturing employees found."
+                      />
+                      {assignment?.employee_id && (
+                        <button
+                          type="button"
+                          className="row-action row-delete clear-assign-btn"
+                          onClick={() => onAssignProcess(null, process.id)}
+                        >
+                          Unassign
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -2568,6 +3043,7 @@ function ProductionModule({
           )}
         </section>
       )}
+      {actionError && <p className="app-error">{actionError}</p>}
       <section className="panel table-panel">
         <h3>Process work assignments</h3>
         {visibleAssignments.length ? (
@@ -2577,35 +3053,90 @@ function ProductionModule({
                 <th>Product name</th>
                 <th>Process</th>
                 {canAssignProcesses && <th>Assigned employee</th>}
-                <th>Work assigned</th>
+                <th>Status</th>
+                <th>Output</th>
                 <th>Action</th>
               </tr>
             </thead>
             <tbody>
-              {visibleAssignments.map((assignment) => (
-                <tr key={assignment.id}>
-                  <td>{assignment.products?.name || "—"}</td>
-                  <td>{assignment.process_definitions?.name || "—"}</td>
-                  {canAssignProcesses && <td>{assignment.employees?.full_name || "—"}</td>}
-                  <td>
-                    <span className={`work-status ${assignment.status}`}>
-                      {assignment.status === "completed" ? "Completed" : "Pending"}
-                    </span>
-                  </td>
-                  <td>
-                    {assignment.status === "pending" && assignment.employee_id === employee?.id ? (
-                      <button
-                        className="row-action"
-                        onClick={() => onCompleteAssignment(assignment.id)}
-                      >
-                        Mark as done
-                      </button>
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {visibleAssignments.map((assignment) => {
+                const comp = getCompletion(assignment.id);
+                const isMine = assignment.employee_id === employee?.id;
+                return (
+                  <tr key={assignment.id}>
+                    <td>{assignment.products?.name || "—"}</td>
+                    <td>{assignment.process_definitions?.name || "—"}</td>
+                    {canAssignProcesses && <td>{assignment.employees?.full_name || "—"}</td>}
+                    <td>
+                      <span className={`work-status ${assignment.status}`}>
+                        {assignment.status === "completed"
+                          ? "Completed"
+                          : assignment.status === "in_progress"
+                            ? "In progress"
+                            : "Pending"}
+                      </span>
+                    </td>
+                    <td>
+                      {assignment.status === "completed"
+                        ? `${assignment.completed_quantity || 1}${assignment.output_name ? ` (${assignment.output_name})` : ""}`
+                        : "—"}
+                    </td>
+                    <td>
+                      {isMine && assignment.status === "pending" && (
+                        <button
+                          className="row-action"
+                          onClick={() => {
+                            setActionError("");
+                            onStartAssignment(assignment.id);
+                          }}
+                        >
+                          Start working
+                        </button>
+                      )}
+                      {isMine && assignment.status === "in_progress" && (
+                        <div className="process-complete-controls">
+                          <input
+                            type="number"
+                            step="any"
+                            min="0.01"
+                            placeholder="Qty"
+                            value={comp.quantity}
+                            onChange={(event) =>
+                              setCompletion(assignment.id, { quantity: event.target.value })
+                            }
+                          />
+                          <input
+                            type="text"
+                            placeholder="Rename output (optional)"
+                            value={comp.customName}
+                            onChange={(event) =>
+                              setCompletion(assignment.id, { customName: event.target.value })
+                            }
+                          />
+                          <button
+                            className="row-action row-complete"
+                            onClick={() => {
+                              if (!Number.isFinite(Number(comp.quantity)) || Number(comp.quantity) <= 0) {
+                                setActionError("Enter the created quantity greater than zero before completing.");
+                                return;
+                              }
+                              setActionError("");
+                              onCompleteAssignment(
+                                assignment.id,
+                                Number(comp.quantity),
+                                comp.customName.trim(),
+                              );
+                            }}
+                          >
+                            Mark completed
+                          </button>
+                        </div>
+                      )}
+                      {(!isMine || assignment.status === "completed") && "—"}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         ) : (
@@ -2640,7 +3171,7 @@ function SalesHistory({ rows }) {
         <div>
           <h2>Sales & customers</h2>
           <p>
-            Retail-style sales history generated from finished-goods dispatches.
+            Sales & customer dispatch history accessible to Marketing, HR, and Manufacturing Manager.
           </p>
         </div>
       </div>
@@ -2665,6 +3196,11 @@ function SalesHistory({ rows }) {
             <option key={name}>{name}</option>
           ))}
         </select>
+        <strong>
+          {money.format(
+            visible.reduce((sum, item) => sum + Number(item.cost || 0), 0),
+          )}
+        </strong>
       </div>
       <section className="panel table-panel">
         {visible.length ? (
@@ -2676,6 +3212,7 @@ function SalesHistory({ rows }) {
                 <th>Product</th>
                 <th>Dispatch no.</th>
                 <th>Quantity</th>
+                <th>Cost</th>
               </tr>
             </thead>
             <tbody>
@@ -2686,6 +3223,7 @@ function SalesHistory({ rows }) {
                   <td>{row.products?.name}</td>
                   <td>{row.dispatch_number || "—"}</td>
                   <td>{row.quantity}</td>
+                  <td>{money.format(row.cost || 0)}</td>
                 </tr>
               ))}
             </tbody>
@@ -2838,10 +3376,13 @@ function ExpenseModule({ rows, onAdd }) {
     </>
   );
 }
-function PeopleModule({ rows, onCreateLogin }) {
+function PeopleModule({ rows, role, department, onCreateLogin }) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(null);
   const [errors, setErrors] = useState({});
+  const canManagePeople =
+    role === "superadmin" ||
+    (department === "HR" && ["manager", "admin"].includes(role));
   const [form, setForm] = useState({
     full_name: "",
     email: "",
@@ -2868,17 +3409,19 @@ function PeopleModule({ rows, onCreateLogin }) {
   };
   const submit = async (event) => {
     event.preventDefault();
+    if (!canManagePeople) return;
+    const needsPassword = !editing || editing.login_status !== "active";
     const nextErrors = {};
     if (!form.full_name.trim())
       nextErrors.full_name = "Enter the employee's full name.";
     if (!/^\S+@\S+\.\S+$/.test(form.email.trim()))
       nextErrors.email = "Enter a valid work email address.";
-    if (!editing && form.password.length < 8)
+    if (needsPassword && form.password.length < 8)
       nextErrors.password = "Password must contain at least 8 characters.";
-    if (editing && form.password && form.password.length < 8)
+    if (!needsPassword && form.password && form.password.length < 8)
       nextErrors.password = "Password must contain at least 8 characters.";
     if (form.role !== "superadmin" && !form.department)
-      nextErrors.department = "Select a department for this role.";
+      nextErrors.department = "Select a department (HR, Manufacturing, or Marketing).";
     if (Object.keys(nextErrors).length) {
       setErrors(nextErrors);
       return;
@@ -2921,23 +3464,24 @@ function PeopleModule({ rows, onCreateLogin }) {
       <div className="module-heading">
         <div>
           <p>
-            Create Employee, Manager, Admin, or Superadmin work logins here.
-            Employee, Manager, and Admin accounts require a department.
+            Create Employee, Manager, Admin, or Superadmin logins for HR, Manufacturing, and Marketing. Created users can sign in directly on the Sign In page.
           </p>
         </div>
-        <button
-          className="primary-button compact"
-          onClick={() => {
-            const nextOpen = !open;
-            setOpen(nextOpen);
-            if (nextOpen) resetForm();
-          }}
-        >
-          <Plus size={17} />
-          Create employee login
-        </button>
+        {canManagePeople && (
+          <button
+            className="primary-button compact"
+            onClick={() => {
+              const nextOpen = !open;
+              setOpen(nextOpen);
+              if (nextOpen) resetForm();
+            }}
+          >
+            <Plus size={17} />
+            Create employee login
+          </button>
+        )}
       </div>
-      {open && (
+      {open && canManagePeople && (
         <form className="record-form panel" noValidate onSubmit={submit}>
           <label className={`field ${errors.full_name ? "field-invalid" : ""}`}>
             <span>Full name</span>
@@ -2963,10 +3507,18 @@ function PeopleModule({ rows, onCreateLogin }) {
           <PasswordField
             value={form.password}
             onChange={(event) => change("password", event.target.value)}
-            placeholder={editing ? "Leave blank to keep current password" : "Set a temporary password"}
+            placeholder={
+              editing && editing.login_status === "active"
+                ? "Leave blank to keep current password"
+                : "Set password (min 8 chars)"
+            }
             error={errors.password}
-            required={!editing}
-            label={editing ? "New password (optional)" : "Password"}
+            required={!editing || editing.login_status !== "active"}
+            label={
+              editing && editing.login_status === "active"
+                ? "New password (optional)"
+                : "Password"
+            }
           />
           <label
             className={`field ${errors.department ? "field-invalid" : ""}`}
@@ -2979,15 +3531,8 @@ function PeopleModule({ rows, onCreateLogin }) {
               }}
             >
               <option value="">{form.role === "superadmin" ? "No department" : "Select department"}</option>
-              {[
-                "Manufacturing",
-                "Marketing",
-                "HR",
-                "Purchase",
-                "Accounts",
-                "Administration",
-              ].map((department) => (
-                <option key={department}>{department}</option>
+              {departments.map((dept) => (
+                <option key={dept}>{dept}</option>
               ))}
             </select>
             {errors.department && (
@@ -2999,24 +3544,28 @@ function PeopleModule({ rows, onCreateLogin }) {
             <select
               value={form.role}
               onChange={(event) => {
-                const role = event.target.value;
+                const nextRole = event.target.value;
                 setForm({
                   ...form,
-                  role,
-                  ...(role === "superadmin"
+                  role: nextRole,
+                  ...(nextRole === "superadmin"
                     ? { department: "", assigned_process_id: "" }
                     : {}),
                 });
                 setErrors({ ...errors, role: "", department: "" });
               }}
             >
-              {["employee", "manager", "admin", "superadmin"].map((role) => (
-                <option key={role}>{role}</option>
+              {["employee", "manager", "admin", "superadmin"].map((r) => (
+                <option key={r}>{r}</option>
               ))}
             </select>
           </label>
           <button className="primary-button compact">
-            {editing ? "Save employee changes" : "Create employee login"}
+            {editing
+              ? editing.login_status === "active"
+                ? "Save employee changes"
+                : "Activate & create login"
+              : "Create employee login"}
           </button>
         </form>
       )}
@@ -3030,7 +3579,7 @@ function PeopleModule({ rows, onCreateLogin }) {
                 <th>Department</th>
                 <th>Role</th>
                 <th>Login</th>
-                <th>Action</th>
+                {canManagePeople && <th>Action</th>}
               </tr>
             </thead>
             <tbody>
@@ -3041,18 +3590,20 @@ function PeopleModule({ rows, onCreateLogin }) {
                   <td>{row.department || "—"}</td>
                   <td>{row.role}</td>
                   <td>
-                    {row.login_status === "active"
-                      ? "Active"
-                      : "No login created"}
+                    <span className={`work-status ${row.login_status === "active" ? "completed" : "pending"}`}>
+                      {row.login_status === "active" ? "Active" : "No login created"}
+                    </span>
                   </td>
-                  <td>
-                    <button className="row-action" onClick={() => editEmployee(row)}>
-                      Edit
-                    </button>
-                    <button className="row-action row-delete" onClick={() => deleteEmployee(row)}>
-                      Delete
-                    </button>
-                  </td>
+                  {canManagePeople && (
+                    <td>
+                      <button className="row-action" onClick={() => editEmployee(row)}>
+                        {row.login_status === "active" ? "Edit" : "Create login"}
+                      </button>
+                      <button className="row-action row-delete" onClick={() => deleteEmployee(row)}>
+                        Delete
+                      </button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -3067,43 +3618,110 @@ function PeopleModule({ rows, onCreateLogin }) {
     </>
   );
 }
-function AttendanceModule({ employee, rows, onMark }) {
-  const [status, setStatus] = useState("present");
-  const mark = async () => {
-    if (!employee) return;
-    await onMark(status);
+function AttendanceModule({ employees, role, department, rows, onMark }) {
+  const canMarkAttendance =
+    role === "superadmin" ||
+    (department === "HR" && ["manager", "admin"].includes(role));
+  const [selectedEmpId, setSelectedEmpId] = useState("");
+  const [attendanceDate, setAttendanceDate] = useState(
+    () => new Date().toISOString().slice(0, 10),
+  );
+  const [status, setStatus] = useState("full_day");
+  const [formError, setFormError] = useState("");
+
+  const employeeOptions = useMemo(
+    () =>
+      employees.map((emp) => ({
+        id: emp.id,
+        label: emp.full_name,
+        sublabel: `${emp.department || "Super Admin"} · ${emp.role}`,
+        keywords: `${emp.full_name} ${emp.department || ""} ${emp.role} ${emp.email}`,
+      })),
+    [employees],
+  );
+
+  const statusLabels = {
+    full_day: "Full day",
+    half_day: "Half day",
+    leave: "Leave",
+    present: "Full day",
+    absent: "Leave",
   };
-  const mine = employee
-    ? rows.filter((row) => row.employee_name === employee.full_name)
-    : rows;
+
+  const mark = async (event) => {
+    event.preventDefault();
+    if (!selectedEmpId) {
+      setFormError("Select an employee first.");
+      return;
+    }
+    if (!attendanceDate) {
+      setFormError("Select a date.");
+      return;
+    }
+    setFormError("");
+    const saved = await onMark({
+      employeeId: selectedEmpId,
+      date: attendanceDate,
+      status,
+    });
+    if (saved) setFormError("");
+  };
+
   return (
     <>
       <div className="module-heading">
         <div>
           <p>
-            {employee
-              ? "Mark today’s attendance. You can correct today’s status before the day ends."
-              : "Your administrator must create your employee login before you can mark attendance."}
+            Select an employee and date, then mark Full day, Half day, or Leave.
           </p>
         </div>
-        {employee && (
-          <div className="attendance-action">
-            <select
-              value={status}
-              onChange={(event) => setStatus(event.target.value)}
-            >
-              {["present", "leave"].map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-            <button className="primary-button compact" onClick={mark}>
-              Mark today’s attendance
-            </button>
-          </div>
-        )}
       </div>
+      {canMarkAttendance && (
+        <form className="panel crumb-attendance-bar" onSubmit={mark}>
+          <SemanticSearchSelect
+            label="Employee"
+            placeholder="Select or search employee..."
+            items={employeeOptions}
+            selectedId={selectedEmpId}
+            onSelect={(item) => {
+              setSelectedEmpId(item ? item.id : "");
+              setFormError("");
+            }}
+          />
+          <Field
+            label="Date"
+            type="date"
+            value={attendanceDate}
+            onChange={(event) => {
+              setAttendanceDate(event.target.value);
+              setFormError("");
+            }}
+          />
+          <div className="field">
+            <span>Status</span>
+            <div className="attendance-pills">
+              {[
+                ["full_day", "Full day"],
+                ["half_day", "Half day"],
+                ["leave", "Leave"],
+              ].map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={status === value ? "selected" : ""}
+                  onClick={() => setStatus(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <button className="primary-button compact">Mark attendance</button>
+          {formError && <p className="form-error">{formError}</p>}
+        </form>
+      )}
       <section className="panel table-panel">
-        {mine.length ? (
+        {rows.length ? (
           <table>
             <thead>
               <tr>
@@ -3113,11 +3731,21 @@ function AttendanceModule({ employee, rows, onMark }) {
               </tr>
             </thead>
             <tbody>
-              {mine.map((row) => (
+              {rows.map((row) => (
                 <tr key={row.id}>
                   <td>{row.employee_name}</td>
                   <td>{row.attendance_date}</td>
-                  <td>{row.status}</td>
+                  <td>
+                    <span
+                      className={`work-status ${
+                        row.status === "leave" || row.status === "absent"
+                          ? "pending"
+                          : "completed"
+                      }`}
+                    >
+                      {statusLabels[row.status] || row.status}
+                    </span>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -3162,14 +3790,26 @@ function FinancialModule({ stats, purchaseOrders }) {
     </section>
   );
 }
-function ProcessBuilder({ onAddProduct, onSavePlan }) {
+function ProcessBuilder({ products, employees, onAddProduct, onSavePlan }) {
   const [newProduct, setNewProduct] = useState("");
+  const [assignedManagerId, setAssignedManagerId] = useState("");
   const [stepCount, setStepCount] = useState(1);
   const [steps, setSteps] = useState([{ name: "" }]);
   const [visibleStepCount, setVisibleStepCount] = useState(12);
   const [materialMode, setMaterialMode] = useState("automatic");
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const manufacturingManagers = useMemo(
+    () =>
+      employees.filter(
+        (person) =>
+          person.department === "Manufacturing" &&
+          ["manager", "admin"].includes(person.role) &&
+          person.login_status !== "disabled",
+      ),
+    [employees],
+  );
 
   function setCount(value) {
     const count = Math.max(1, Math.min(50, Number(value) || 1));
@@ -3194,6 +3834,10 @@ function ProcessBuilder({ onAddProduct, onSavePlan }) {
       setMessage("Enter a new product name first.");
       return;
     }
+    if (!assignedManagerId) {
+      setMessage("Assign a Manufacturing Manager or Admin to this product.");
+      return;
+    }
     if (steps.some((step) => !step.name.trim())) {
       setMessage("Give every process step a name.");
       return;
@@ -3210,10 +3854,11 @@ function ProcessBuilder({ onAddProduct, onSavePlan }) {
       setSaving(false);
       return;
     }
-    const saved = await onSavePlan(product.id, steps, materialMode);
+    const saved = await onSavePlan(product.id, steps, materialMode, assignedManagerId);
     if (saved) {
-      setMessage("Product process plan saved successfully.");
+      setMessage("Product process plan saved and assigned successfully.");
       setNewProduct("");
+      setAssignedManagerId("");
       setCount(1);
       setSteps([{ name: "" }]);
     } else setMessage("Could not save the process plan. Please try again.");
@@ -3221,98 +3866,139 @@ function ProcessBuilder({ onAddProduct, onSavePlan }) {
   }
   const visibleSteps = steps.slice(0, visibleStepCount);
   return (
-    <section className="panel process-builder">
-      <span className="module-icon">
-        <Wrench />
-      </span>
-      <h3>Product process builder</h3>
-      <p>
-        Set a product’s number of processes, name each process, then choose one
-        material-fetch rule for the whole product.
-      </p>
-      <div className="builder-fields">
-        <Field
-          label="Product name"
-          value={newProduct}
-          onChange={(event) => setNewProduct(event.target.value)}
-          placeholder="e.g. Precision gear"
-        />
-        <label className="field">
-          <span>Number of processes</span>
-          <select
-            value={stepCount}
-            onChange={(event) => setCount(event.target.value)}
+    <>
+      <section className="panel process-builder">
+        <span className="module-icon">
+          <Wrench />
+        </span>
+        <h3>Product process builder</h3>
+        <p>
+          Super Admin only: define product processes and assign a Manufacturing Manager or Admin who will own assigning its steps to Manufacturing employees.
+        </p>
+        <div className="builder-fields builder-fields-3">
+          <Field
+            label="Product name"
+            value={newProduct}
+            onChange={(event) => setNewProduct(event.target.value)}
+            placeholder="e.g. Precision gear"
+          />
+          <label className="field">
+            <span>Assign Manufacturing Manager / Admin</span>
+            <select
+              value={assignedManagerId}
+              onChange={(event) => setAssignedManagerId(event.target.value)}
+            >
+              <option value="">Select Manufacturing Manager or Admin</option>
+              {manufacturingManagers.map((person) => (
+                <option key={person.id} value={person.id}>
+                  {person.full_name} ({person.role})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Number of processes</span>
+            <select
+              value={stepCount}
+              onChange={(event) => setCount(event.target.value)}
+            >
+              {Array.from({ length: 50 }, (_, index) => (
+                <option key={index + 1} value={index + 1}>
+                  {index + 1}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="fetch-options">
+          <button
+            type="button"
+            className={materialMode === "automatic" ? "selected" : ""}
+            onClick={() => setMaterialMode("automatic")}
           >
-            {Array.from({ length: 50 }, (_, index) => (
-              <option key={index + 1} value={index + 1}>
-                {index + 1}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      <div className="fetch-options">
+            <strong>Automatic material fetch</strong>
+            <span>
+              Apply automatic inventory material fetching for this product.
+            </span>
+          </button>
+          <button
+            type="button"
+            className={materialMode === "manual" ? "selected" : ""}
+            onClick={() => setMaterialMode("manual")}
+          >
+            <strong>Manual material fetch</strong>
+            <span>Require manual issue of materials for this product.</span>
+          </button>
+        </div>
+        <div className="process-step-editor">
+          {visibleSteps.map((step, index) => (
+            <div className="step-editor" key={index}>
+              <strong>Process {index + 1}</strong>
+              <Field
+                label="Process name"
+                value={step.name}
+                onChange={(event) =>
+                  updateStep(index, { name: event.target.value })
+                }
+                placeholder="e.g. CNC machining"
+              />
+            </div>
+          ))}
+        </div>
+        {steps.length > visibleStepCount && (
+          <button
+            type="button"
+            className="row-action process-more"
+            onClick={() => setVisibleStepCount((count) => count + 12)}
+          >
+            Show more processes
+          </button>
+        )}
+        {visibleStepCount > 12 && (
+          <button
+            type="button"
+            className="row-action process-less"
+            onClick={() => setVisibleStepCount(12)}
+          >
+            Show less
+          </button>
+        )}
         <button
           type="button"
-          className={materialMode === "automatic" ? "selected" : ""}
-          onClick={() => setMaterialMode("automatic")}
+          className="primary-button compact builder-save"
+          onClick={save}
         >
-          <strong>Automatic material fetch</strong>
-          <span>
-            Apply automatic inventory material fetching for this product.
-          </span>
+          Save product process plan
         </button>
-        <button
-          type="button"
-          className={materialMode === "manual" ? "selected" : ""}
-          onClick={() => setMaterialMode("manual")}
-        >
-          <strong>Manual material fetch</strong>
-          <span>Require manual issue of materials for this product.</span>
-        </button>
-      </div>
-      <div className="process-step-editor">
-        {visibleSteps.map((step, index) => (
-          <div className="step-editor" key={index}>
-            <strong>Process {index + 1}</strong>
-            <Field
-              label="Process name"
-              value={step.name}
-              onChange={(event) =>
-                updateStep(index, { name: event.target.value })
-              }
-              placeholder="e.g. CNC machining"
-            />
-          </div>
-        ))}
-      </div>
-      {steps.length > visibleStepCount && (
-        <button
-          type="button"
-          className="row-action process-more"
-          onClick={() => setVisibleStepCount((count) => count + 12)}
-        >
-          Show more processes
-        </button>
-      )}
-      {visibleStepCount > 12 && (
-        <button
-          type="button"
-          className="row-action process-less"
-          onClick={() => setVisibleStepCount(12)}
-        >
-          Show less
-        </button>
-      )}
-      <button
-        type="button"
-        className="primary-button compact builder-save"
-        onClick={save}
-      >
-        Save product process plan
-      </button>
-      {message && <p className="builder-note">{message}</p>}
-    </section>
+        {message && <p className="builder-note">{message}</p>}
+      </section>
+      <section className="panel table-panel">
+        <h3>Configured product ownership</h3>
+        {products.length ? (
+          <table>
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th>Assigned Manufacturing Manager / Admin</th>
+              </tr>
+            </thead>
+            <tbody>
+              {products.map((prod) => {
+                const owner = employees.find((e) => e.id === prod.assigned_manager_id);
+                return (
+                  <tr key={prod.id}>
+                    <td>{prod.name}</td>
+                    <td>{owner ? `${owner.full_name} (${owner.role})` : "Unassigned"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ) : (
+          <div className="empty">No products created yet.</div>
+        )}
+      </section>
+    </>
   );
 }
 

@@ -17,6 +17,7 @@ export async function getWorkspace() {
     name: workspace.organization_name,
     // Workspace creators are owners in the database and Super Admins in the ERP UI.
     role: workspace.role === "owner" ? "superadmin" : workspace.role === "member" ? "employee" : workspace.role,
+    department: workspace.department || null,
     subscriptionStatus: workspace.subscription_status,
     accessEndsAt: workspace.access_ends_at,
     supportEmail: workspace.support_email,
