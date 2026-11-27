@@ -686,12 +686,10 @@ function Workspace({ session, onSignOut }) {
     () => ({
       stock: products.reduce((n, row) => n + Number(row.stock), 0),
       materials: materials.reduce((n, row) => n + Number(row.stock), 0),
-      sales:
-        sales.reduce((n, row) => n + Number(row.grand_total), 0) +
-        dispatches.reduce((n, row) => n + Number(row.cost || 0), 0),
+      sales: dispatches.reduce((n, row) => n + Number(row.cost || 0), 0),
       expenses: expenses.reduce((n, row) => n + Number(row.amount), 0),
     }),
-    [products, materials, sales, dispatches, expenses],
+    [products, materials, dispatches, expenses],
   );
 
   if (subscriptionBlocked)
@@ -2774,7 +2772,7 @@ function DispatchModule({ products, rows, onDispatch }) {
       return;
     }
     if (form.cost === "" || !Number.isFinite(Number(form.cost)) || Number(form.cost) < 0) {
-      setError("Enter a valid dispatch cost.");
+      setError("Enter a valid price.");
       return;
     }
     const saved = await onDispatch(form);
@@ -2796,7 +2794,7 @@ function DispatchModule({ products, rows, onDispatch }) {
         <div>
           <h2>Dispatch</h2>
           <p>
-            Maintained by Manufacturing Manager and Admin. Dispatch from finished goods inventory with cost tracking.
+            Maintained by Manufacturing Manager and Admin. Dispatch from finished goods inventory with price tracking.
           </p>
         </div>
         <button
@@ -2835,7 +2833,7 @@ function DispatchModule({ products, rows, onDispatch }) {
             }}
           />
           <Field
-            label="Dispatch number"
+            label="Vehicle number"
             value={form.dispatch_number}
             onChange={(event) =>
               setForm({ ...form, dispatch_number: event.target.value })
@@ -2851,7 +2849,7 @@ function DispatchModule({ products, rows, onDispatch }) {
             }}
           />
           <Field
-            label="Cost"
+            label="Price"
             type="number"
             value={form.cost}
             onChange={(event) => {
@@ -2868,16 +2866,18 @@ function DispatchModule({ products, rows, onDispatch }) {
           <table>
             <thead>
               <tr>
+                <th>Date & time</th>
                 <th>Finished product</th>
                 <th>Customer</th>
-                <th>Dispatch no.</th>
+                <th>Vehicle no.</th>
                 <th>Quantity</th>
-                <th>Cost</th>
+                <th>Price</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((row) => (
                 <tr key={row.id}>
+                  <td>{new Date(row.created_at).toLocaleString("en-IN")}</td>
                   <td>{row.products?.name}</td>
                   <td>{row.customer_name}</td>
                   <td>{row.dispatch_number || "—"}</td>
@@ -3150,7 +3150,7 @@ function ProductionModule({
   );
 }
 function SalesHistory({ rows }) {
-  const [period, setPeriod] = useState("daily");
+  const [period, setPeriod] = useState("all");
   const [customer, setCustomer] = useState("all");
   const now = Date.now();
   const windowMs =
@@ -3158,12 +3158,14 @@ function SalesHistory({ rows }) {
       ? 86400000
       : period === "weekly"
         ? 604800000
-        : 2592000000;
+        : period === "monthly"
+          ? 2592000000
+          : null;
   const customers = [...new Set(rows.map((row) => row.customer_name))];
   const visible = rows.filter(
     (row) =>
       (customer === "all" || row.customer_name === customer) &&
-      now - new Date(row.created_at).getTime() <= windowMs,
+      (windowMs === null || now - new Date(row.created_at).getTime() <= windowMs),
   );
   return (
     <>
@@ -3171,13 +3173,13 @@ function SalesHistory({ rows }) {
         <div>
           <h2>Sales & customers</h2>
           <p>
-            Sales & customer dispatch history accessible to Marketing, HR, and Manufacturing Manager.
+            History of dispatches accessible to Marketing, HR, and Manufacturing Manager.
           </p>
         </div>
       </div>
       <div className="history-controls panel">
         <div className="period-tabs">
-          {["daily", "weekly", "monthly"].map((item) => (
+          {["all", "daily", "weekly", "monthly"].map((item) => (
             <button
               key={item}
               className={period === item ? "selected" : ""}
@@ -3210,9 +3212,9 @@ function SalesHistory({ rows }) {
                 <th>Date & time</th>
                 <th>Customer</th>
                 <th>Product</th>
-                <th>Dispatch no.</th>
+                <th>Vehicle no.</th>
                 <th>Quantity</th>
-                <th>Cost</th>
+                <th>Price</th>
               </tr>
             </thead>
             <tbody>
@@ -3231,7 +3233,7 @@ function SalesHistory({ rows }) {
         ) : (
           <div className="empty">
             <BriefcaseBusiness size={27} />
-            No sales history for this selection.
+            No dispatch history for this selection.
           </div>
         )}
       </section>
